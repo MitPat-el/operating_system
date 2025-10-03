@@ -472,8 +472,62 @@ copyout(pml4e_t *pgdir, addr_t va, void *p, uint64 len)
 void
 dedup(void *vstart, void *vend)
 {
-  cprintf("didn't dedup anything\n");
-  return;
+  
+  pte_t *pte;
+  addr_t va, pa;
+  
+  // First pass: Update checksums for all pages in the range
+  for(va = PGROUNDDOWN((addr_t)vstart); va < (addr_t)vend; va += PGSIZE) {
+    pte = walkpgdir(proc->pgdir, (char*)va, 0);
+    if(pte && (*pte & PTE_P)) {
+      pa = PTE_ADDR(*pte);
+      update_checksum(pa);
+    }
+  }
+  
+  // Second pass: For each page, try to find a duplicate in earlier pages
+  for(va = PGROUNDDOWN((addr_t)vstart); va < (addr_t)vend; va += PGSIZE) {
+    pte = walkpgdir(proc->pgdir, (char*)va, 0);
+    if(!pte || !(*pte & PTE_P))
+      continue;
+      
+    pa = PTE_ADDR(*pte);
+    
+    // Skip if already shared (refcount > 1)
+    if(krefcount(P2V(pa)) > 1)
+      continue;
+    
+    // Search for an identical page in the earlier part of the range
+    addr_t va_other;
+    for(va_other = PGROUNDDOWN((addr_t)vstart); va_other < va; va_other += PGSIZE) {
+      pte_t *pte_other = walkpgdir(proc->pgdir, (char*)va_other, 0);
+      if(!pte_other || !(*pte_other & PTE_P))
+        continue;
+        
+      addr_t pa_other = PTE_ADDR(*pte_other);
+      
+      // Check if frames are identical
+      if(frames_are_identical(pa, pa_other)) {
+        // Found duplicate! Update current PTE to point to the other frame
+        addr_t flags = PTE_FLAGS(*pte);
+        
+        // PART 1: Keep write permission for now (COW is Part 2)
+        // flags &= ~PTE_W;  // DON'T remove write permission yet
+        
+        // Update the PTE to point to the shared frame
+        *pte = pa_other | flags;
+        
+        // Update reference counts
+        kretain(P2V(pa_other));  // Increment refcount of shared frame
+        krelease(P2V(pa));        // Decrement refcount of old frame (will free it)
+        
+        break; // Found match, move to next page
+      }
+    }
+  }
+
+  // cprintf("didn't dedup anything\n");
+  // return;
 }
 
 /* maybe perform copy-on-write on the page that contains virtual address v.
