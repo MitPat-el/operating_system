@@ -511,8 +511,8 @@ dedup(void *vstart, void *vend)
         // Found duplicate! Update current PTE to point to the other frame
         addr_t flags = PTE_FLAGS(*pte);
         
-        // PART 1: Keep write permission for now (COW is Part 2)
-        // flags &= ~PTE_W;  // DON'T remove write permission yet
+        // PART 2: Remove write permission to enable copy-on-write
+        flags &= ~PTE_W;
         
         // Update the PTE to point to the shared frame
         *pte = pa_other | flags;
@@ -535,6 +535,50 @@ dedup(void *vstart, void *vend)
 int
 copyonwrite(char* v)
 {
-  cprintf("didn't copyonwrite anything\n");
-  return 0;
+  // cprintf("didn't copyonwrite anything\n");
+  pte_t *pte;
+  addr_t pa;
+  char *mem;
+  
+  // Get the page table entry for this virtual address
+  pte = walkpgdir(proc->pgdir, v, 0);
+  
+  // If no PTE exists or page not present, this isn't a COW situation
+  if(!pte || !(*pte & PTE_P))
+    return 0;
+  
+  // If page is writable, no COW needed
+  if(*pte & PTE_W)
+    return 0;
+  
+  pa = PTE_ADDR(*pte);
+  
+  // Check if this page is shared (refcount > 1)
+  if(krefcount(P2V(pa)) <= 1) {
+    // Not shared, just restore write permission
+    *pte |= PTE_W;
+    return 1;
+  }
+  
+  // Page is shared, need to make a copy
+  mem = kalloc();
+  if(mem == 0) {
+    // Out of memory
+    return 0;
+  }
+  
+  // Copy the contents of the shared page
+  memmove(mem, P2V(pa), PGSIZE);
+  
+  // Update the PTE to point to the new page with write permission
+  *pte = V2P(mem) | PTE_FLAGS(*pte) | PTE_W;
+  
+  // Release the old shared page
+  krelease(P2V(pa));
+  
+  // Flush TLB for this address
+  // In xv6, we can do this by reloading CR3
+  lcr3(v2p(proc->pgdir));
+  
+  return 1;
 }
