@@ -3,6 +3,18 @@
 #include "types.h"
 #include "user.h"
 #include "fcntl.h"
+#include "stat.h"
+#include "fs.h"
+
+
+#define MAXHIST 100
+#define MAXCMD 512
+
+struct {
+  char cmds[MAXHIST][MAXCMD];
+  int count;
+  int current;
+} history;
 
 // Parsed command representation
 #define EXEC  1
@@ -144,6 +156,278 @@ getcmd(char *buf, int nbuf)
   return 0;
 }
 
+// String comparison up to n characters
+int 
+strncmp(const char *s1, const char *s2, uint n)
+{
+  while(n > 0 && *s1 && *s1 == *s2) {
+    n--;
+    s1++;
+    s2++;
+  }
+  if(n == 0)
+    return 0;
+  return (uchar)*s1 - (uchar)*s2;
+}
+
+// String concatenation
+char*
+strcat(char *dest, const char *src)
+{
+  char *d = dest;
+  while(*d) d++;
+  while((*d++ = *src++));
+  return dest;
+}
+
+void 
+init_history(void) 
+{
+  history.count = 0;
+  history.current = -1;
+}
+
+void 
+add_history(char *cmd) 
+{
+  int len = strlen(cmd);
+  
+  if (len > 0 && cmd[len-1] == '\n')
+    cmd[len-1] = 0;
+  
+  if (strlen(cmd) == 0) 
+    return;
+  
+  int idx = history.count % MAXHIST;
+  strcpy(history.cmds[idx], cmd);
+  history.count++;
+  history.current = history.count;
+}
+
+char* 
+history_prev(void) 
+{
+  if (history.count == 0) 
+    return 0;
+  
+  if (history.current > 0)
+    history.current--;
+  
+  int idx = history.current % MAXHIST;
+  return history.cmds[idx];
+}
+
+char* 
+history_next(void) 
+{
+  if (history.count == 0) 
+    return 0;
+  
+  if (history.current < history.count - 1) {
+    history.current++;
+    int idx = history.current % MAXHIST;
+    return history.cmds[idx];
+  } else {
+    history.current = history.count;
+    return "";
+  }
+}
+
+void 
+clear_line(int len)
+{
+  int i;
+  for (i = 0; i < len; i++) {
+    printf(2, "\b \b");
+  }
+}
+
+char* 
+tab_complete(char *partial) 
+{
+  static char completed[MAXCMD];
+  struct stat st;
+  struct dirent de;
+  int fd;
+  int partial_len = strlen(partial);
+  
+  if (partial_len == 0)
+    return 0;
+  
+  char *token_start = partial + partial_len - 1;
+  while (token_start > partial && *(token_start-1) != ' ' && *(token_start-1) != '/')
+    token_start--;
+  
+  int token_len = strlen(token_start);
+  
+  if ((fd = open(".", 0)) < 0)
+    return 0;
+  
+  int matches = 0;
+  char first_match[DIRSIZ + 1];
+  first_match[0] = 0;
+  
+  while (read(fd, &de, sizeof(de)) == sizeof(de)) {
+    if (de.inum == 0)
+      continue;
+    
+    if (de.name[0] == '.' && token_start[0] != '.')
+      continue;
+    
+    if (strncmp(de.name, token_start, token_len) == 0) {
+      if (matches == 0) {
+        memmove(first_match, de.name, DIRSIZ);
+        first_match[DIRSIZ] = 0;
+      }
+      matches++;
+    }
+  }
+  close(fd);
+  
+  if (matches == 1) {
+    int prefix_len = token_start - partial;
+    memmove(completed, partial, prefix_len);
+    completed[prefix_len] = 0;
+    
+    strcat(completed, first_match);
+    
+    char path[128];
+    strcpy(path, first_match);
+    if (stat(path, &st) >= 0 && st.type == T_DIR) {
+      strcat(completed, "/");
+    } else {
+      strcat(completed, " ");
+    }
+    return completed;
+  }
+  
+  if (matches > 1) {
+    printf(2, "\n");
+    fd = open(".", 0);
+    while (read(fd, &de, sizeof(de)) == sizeof(de)) {
+      if (de.inum == 0)
+        continue;
+      if (de.name[0] == '.' && token_start[0] != '.')
+        continue;
+      if (strncmp(de.name, token_start, token_len) == 0) {
+        printf(2, "%s  ", de.name);
+      }
+    }
+    close(fd);
+    printf(2, "\n$ %s", partial);
+  }
+  
+  return 0;
+}
+
+int
+getcmd_enhanced(char *buf, int nbuf)
+{
+  int i = 0;
+  char c;
+  
+  printf(2, "$ ");
+  memset(buf, 0, nbuf);
+  
+  while (1) {
+    if (read(0, &c, 1) != 1)
+      return -1;
+    
+    if (c == 27) { // ESC
+      char seq[2];
+      if (read(0, &seq[0], 1) != 1) continue;
+      if (read(0, &seq[1], 1) != 1) continue;
+      
+      if (seq[0] == '[') {
+        if (seq[1] == 'A' || seq[1] == 65) { // Up arrow
+          char *prev = history_prev();
+          if (prev) {
+            clear_line(i);
+            strcpy(buf, prev);
+            printf(2, "%s", buf);
+            i = strlen(buf);
+          }
+          continue;
+        }
+        else if (seq[1] == 'B' || seq[1] == 66) { // Down arrow
+          char *next = history_next();
+          if (next) {
+            clear_line(i);
+            strcpy(buf, next);
+            printf(2, "%s", buf);
+            i = strlen(buf);
+          }
+          continue;
+        }
+        else if (seq[1] == 'C' || seq[1] == 67) { // Right arrow
+          continue;
+        }
+        else if (seq[1] == 'D' || seq[1] == 68) { // Left arrow
+          continue;
+        }
+      }
+      // VT100 style: ESC O A/B/C/D
+      else if (seq[0] == 'O') {
+        if (seq[1] == 'A') { // Up arrow
+          char *prev = history_prev();
+          if (prev) {
+            clear_line(i);
+            strcpy(buf, prev);
+            printf(2, "%s", buf);
+            i = strlen(buf);
+          }
+          continue;
+        }
+        else if (seq[1] == 'B') { // Down arrow
+          char *next = history_next();
+          if (next) {
+            clear_line(i);
+            strcpy(buf, next);
+            printf(2, "%s", buf);
+            i = strlen(buf);
+          }
+          continue;
+        }
+      }
+      continue;
+    }
+    
+    if (c == '\t') {
+      buf[i] = 0;
+      char *completion = tab_complete(buf);
+      if (completion) {
+        clear_line(i);
+        strcpy(buf, completion);
+        printf(2, "%s", buf);
+        i = strlen(buf);
+      }
+      continue;
+    }
+    
+    if (c == '\b' || c == 127) {
+      if (i > 0) {
+        i--;
+        printf(2, "\b \b");
+      }
+      continue;
+    }
+    
+    if (c == '\n' || c == '\r') {
+      printf(2, "\n");
+      buf[i] = '\n';
+      buf[i+1] = 0;
+      if (i > 0)
+        add_history(buf);
+      return 0;
+    }
+    
+    if (i < nbuf - 1) {
+      buf[i++] = c;
+      printf(2, "%c", c);
+    }
+  }
+}
+
 int
 main(void)
 {
@@ -158,8 +442,11 @@ main(void)
     }
   }
 
+  // Initialize command history
+  init_history();
+
   // Read and run input commands.
-  while(getcmd(buf, sizeof(buf)) >= 0){
+  while(getcmd_enhanced(buf, sizeof(buf)) >= 0){
     if(buf[0] == 'c' && buf[1] == 'd' && buf[2] == ' '){
       // Chdir must be called by the parent, not the child.
       buf[strlen(buf)-1] = 0;  // chop \n

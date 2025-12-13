@@ -17,6 +17,8 @@
 #include "proc.h"
 #include "x86.h"
 
+#define INPUT_BUF 128
+
 static void consputc(int);
 
 static int panicked = 0;
@@ -195,7 +197,7 @@ consputc(int c)
   cgaputc(c);
 }
 
-#define INPUT_BUF 128
+
 struct {
   struct spinlock lock;
   char buf[INPUT_BUF];
@@ -206,7 +208,7 @@ struct {
 
 #define C(x)  ((x)-'@')  // Control-x
 
-  void
+void
 consoleintr(int (*getc)(void))
 {
   int c;
@@ -220,28 +222,12 @@ consoleintr(int (*getc)(void))
     case C('P'):  // Process listing.
       procdump();
       break;
-    case C('U'):  // Kill line.
-      while(input.e != input.w &&
-          input.buf[(input.e-1) % INPUT_BUF] != '\n'){
-        input.e--;
-        consputc(BACKSPACE);
-      }
-      break;
-    case C('H'): case '\x7f':  // Backspace
-      if (input.e != input.w) {
-        input.e--;
-        consputc(BACKSPACE);
-      }
-      break;
     default:
-      if (c != 0 && input.e-input.r < INPUT_BUF) {
+      if(c != 0 && input.e-input.r < INPUT_BUF){
         c = (c == '\r') ? '\n' : c;
         input.buf[input.e++ % INPUT_BUF] = c;
-        consputc(c);
-        if (c == '\n' || c == C('D') || input.e == input.r+INPUT_BUF) {
-          input.w = input.e;
-          wakeup(&input.r);
-        }
+        input.w = input.e;
+        wakeup(&input.r);
       }
       break;
     }
