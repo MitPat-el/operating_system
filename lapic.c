@@ -11,6 +11,9 @@
 #include "x86.h"
 #include "proc.h"  // ncpu
 
+#define QEMU_POWEROFF_PORT 0x604
+#define QEMU_POWEROFF_VALUE 0x2000
+
 // Local APIC registers, divided by 4 for use as uint[] indices.
 #define ID      (0x0020/4)   // ID
 #define VER     (0x0030/4)   // Version
@@ -242,4 +245,15 @@ void cmostime(struct rtcdate *r)
 
   *r = t1;
   r->year += 2000;
+}
+
+void
+poweroff(void)
+{
+  cprintf("Powering off.\n");
+  outw(QEMU_POWEROFF_PORT, QEMU_POWEROFF_VALUE);
+  // Fallback: try Bochs-style shutdown.
+  outw(0x400, 0x1234);
+  for(;;)
+    hlt();
 }

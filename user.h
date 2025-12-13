@@ -27,6 +27,7 @@ int sleep(int);
 int uptime(void);
 int dedup(void);
 int freepages(void);
+int poweroff(void) __attribute__((noreturn));
 
 // ulib.c
 int stat(char*, struct stat*);

@@ -124,6 +124,7 @@ extern addr_t sys_write(void);
 extern addr_t sys_uptime(void);
 extern addr_t sys_dedup(void);
 extern addr_t sys_freepages(void);
+extern addr_t sys_poweroff(void);
 
 // PAGEBREAK!
 static addr_t (*syscalls[])(void) = {
@@ -150,6 +151,7 @@ static addr_t (*syscalls[])(void) = {
 [SYS_close]   sys_close,
 [SYS_dedup]   sys_dedup,
 [SYS_freepages] sys_freepages,
+[SYS_poweroff] sys_poweroff,
 };
 
 void

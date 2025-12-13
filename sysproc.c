@@ -100,3 +100,10 @@ sys_freepages(void)
 {
   return kfreepagecount();
 }
+
+int
+sys_poweroff(void)
+{
+  poweroff();
+  return 0;
+}
