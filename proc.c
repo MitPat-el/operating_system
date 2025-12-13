@@ -19,6 +19,48 @@ extern void forkret(void);
 extern void syscall_trapret(void);
 
 static void wakeup1(void *chan);
+extern uint ticks;
+extern struct spinlock tickslock;
+
+#define NICE_MIN   (-5)
+#define NICE_MAX   (5)
+#define NICE_DEFAULT 0
+#define BASE_WEIGHT 1024
+#define NICE_STEP   128
+
+static uint
+sched_weight(int nice)
+{
+  if(nice < NICE_MIN)
+    nice = NICE_MIN;
+  if(nice > NICE_MAX)
+    nice = NICE_MAX;
+  uint w = BASE_WEIGHT - nice * NICE_STEP;
+  if(w == 0)
+    w = 1;
+  return w;
+}
+
+static uint
+readticks(void)
+{
+  uint t;
+  acquire(&tickslock);
+  t = ticks;
+  release(&tickslock);
+  return t;
+}
+
+static void
+update_vruntime(struct proc *p, uint elapsed)
+{
+  if(elapsed == 0)
+    elapsed = 1;
+  uint weight = p->weight ? p->weight : BASE_WEIGHT;
+  uint64 delta = (uint64)elapsed * BASE_WEIGHT;
+  delta /= weight;
+  p->vruntime += delta;
+}
 
 void
 pinit(void)
@@ -49,6 +91,10 @@ allocproc(void)
 found:
   p->state = EMBRYO;
   p->pid = nextpid++;
+  p->nice = NICE_DEFAULT;
+  p->weight = sched_weight(NICE_DEFAULT);
+  p->vruntime = 0;
+  p->last_scheduled = 0;
 
   release(&ptable.lock);
 
@@ -162,6 +208,11 @@ fork(void)
 
   pid = np->pid;
 
+  np->nice = proc->nice;
+  np->weight = proc->weight;
+  np->vruntime = proc->vruntime;
+  np->last_scheduled = 0;
+
   __sync_synchronize();
   np->state = RUNNABLE;
 
@@ -242,6 +293,10 @@ wait(void)
         p->name[0] = 0;
         p->killed = 0;
         p->state = UNUSED;
+        p->nice = NICE_DEFAULT;
+        p->weight = sched_weight(NICE_DEFAULT);
+        p->vruntime = 0;
+        p->last_scheduled = 0;
         release(&ptable.lock);
         return pid;
       }
@@ -269,40 +324,40 @@ wait(void)
 void
 scheduler(void)
 {
-  int i = 0;
   struct proc *p;
-  int skipped = 0;
   for(;;){
-    ++i;
     // Enable interrupts on this processor.
     sti();
     // Loop over process table looking for process to run.
     acquire(&ptable.lock);
+    struct proc *best = 0;
+    uint64 min_vruntime = (uint64)-1;
     for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
-      if(p->state != RUNNABLE) {
-        skipped++;
+      if(p->state != RUNNABLE)
         continue;
+      if(best == 0 || p->vruntime < min_vruntime){
+        best = p;
+        min_vruntime = p->vruntime;
       }
-      skipped = 0;
-
-      // Switch to chosen process.  It is the process's job
-      // to release ptable.lock and then reacquire it
-      // before jumping back to us.
-      proc = p;
-      switchuvm(p);
-      p->state = RUNNING;
-      swtch(&cpu->scheduler, p->context);
-      switchkvm();
-
-      // Process is done running for now.
-      // It should have changed its p->state before coming back.
-      proc = 0;
     }
-    release(&ptable.lock);
-    if (skipped > NPROC) {
+    if(best == 0){
+      release(&ptable.lock);
       hlt();
-      skipped = 0;
+      continue;
     }
+    proc = best;
+    switchuvm(best);
+    best->state = RUNNING;
+    best->last_scheduled = readticks();
+    swtch(&cpu->scheduler, best->context);
+    switchkvm();
+
+    uint now = readticks();
+    uint elapsed = now - best->last_scheduled;
+    update_vruntime(best, elapsed);
+
+    proc = 0;
+    release(&ptable.lock);
   }
 }
 

@@ -61,6 +61,10 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+  int nice;                    // Niceness value for scheduler
+  uint weight;                 // Weight derived from nice
+  uint64 vruntime;             // Virtual runtime used by scheduler
+  uint64 last_scheduled;       // Tick count when last scheduled
 };
 
 // Process memory is laid out contiguously, low addresses first:
