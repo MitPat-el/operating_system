@@ -45,9 +45,9 @@ static uint
 readticks(void)
 {
   uint t;
-  acquire(&tickslock);
+  pushcli();
   t = ticks;
-  release(&tickslock);
+  popcli();
   return t;
 }
 
